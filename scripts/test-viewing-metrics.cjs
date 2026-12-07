@@ -11,7 +11,19 @@ require.cache[require.resolve('../lib/s3-archive')] = { exports: { createS3Clien
   const input = command.input;
   if (command.constructor.name === 'PutObjectCommand') { memory.set(input.Key, input.Body); return {}; }
   if (command.constructor.name === 'GetObjectCommand') return { Body: { transformToString: async () => memory.get(input.Key) } };
-  if (command.constructor.name === 'ListObjectsV2Command') return { Contents: [...memory.keys()].filter((key) => key.startsWith(input.Prefix)).map((Key) => ({ Key })) };
+  if (command.constructor.name === 'ListObjectsV2Command') {
+    const keys = [...memory.keys()].filter((key) => key.startsWith(input.Prefix)).sort();
+    const entries = input.Delimiter
+      ? [...new Set(keys.map((key) => key.slice(0, key.lastIndexOf('/') + 1)))].map((Prefix) => ({ Prefix }))
+      : keys.map((Key) => ({ Key }));
+    const start = Number(input.ContinuationToken || 0);
+    const end = start + 1000;
+    return {
+      [input.Delimiter ? 'CommonPrefixes' : 'Contents']: entries.slice(start, end),
+      IsTruncated: entries.length > end,
+      NextContinuationToken: String(end)
+    };
+  }
   throw new Error('Unexpected command');
 } }) } };
 const metrics = require('../lib/viewing-metrics');
@@ -51,6 +63,26 @@ test('Chicago day rollover and stale/paused/admin sessions', () => {
   const result = metrics.summarize([row, { ...row, user_id: '2', playing: true, last_heartbeat_at: new Date(now - 46000).toISOString() }, { ...row, user: { role: 'admin' } }], now);
   assert.equal(result.current_viewers, 0);
   assert.equal(result.unique_viewers, 2);
+});
+
+test('reports over 50,000 snapshots and uses the last page for each session', async () => {
+  const day = '2026-12-05';
+  const started = `${day}T13:59:00.000Z`;
+  const sessionCount = 50;
+  const lastWatchSeconds = 1000;
+  for (let session = 0; session < sessionCount; session++) {
+    for (let seconds = 0; seconds <= lastWatchSeconds; seconds++) {
+      const key = `recordings/_analytics/viewing-v1/${day}/session-${session}/${String(seconds).padStart(10, '0')}-0-1796479140000.json`;
+      memory.set(key, JSON.stringify({
+        sessionId: `session-${session}`, user_id: String(session), user: { role: 'driver' },
+        started_at: started, watch_seconds: seconds, playing: false
+      }));
+    }
+  }
+  const result = await metrics.report(day);
+  assert.equal(result.session_count, sessionCount);
+  assert.equal(result.total_watch_seconds, sessionCount * lastWatchSeconds);
+  assert.equal(memory.has('recordings/_analytics/viewing-v1/health.json'), false);
 });
 
 test('storage failures are explicit; drivers cannot read attendance; unauthenticated requests denied', async () => {

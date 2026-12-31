@@ -1,0 +1,17 @@
+name: Build review
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+permissions: {}
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify review attestation for the latest commit
+        run: |
+          node <<'NODE'
+          const pr = require(process.env.GITHUB_EVENT_PATH).pull_request;
+          const line = "Build-Review: " + process.env.GITHUB_REPOSITORY + "@" + pr.head.sha;
+          if (!(pr.body || "").split(/\r?\n/).includes(line)) throw Error("Missing current build review attestation. See AGENTS.md.");
+          NODE
